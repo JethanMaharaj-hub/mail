@@ -1,0 +1,411 @@
+import { VerticalBox, HorizontalBox, ScrollView } from "std-widgets.slint";
+import { Button } from "components/button.slint";
+import { LineEdit, TextEdit, ToolbarIconButton } from "components/controls.slint";
+import { LayoutMetrics, SettingsIconPalette, AppTheme } from "design-system.slint";
+import { TypeScale } from "typography.slint";
+import { AiWords } from "ai.slint";
+import { LocalMailUi } from "local-mail.slint";
+
+// AI actions at the bottom of the reading pane (#241, src/ai_features.rs).
+export global AiReadingBar {
+    // An AI server and model are saved.
+    in property <bool> ready;
+    // A non-draft conversation is open and the bar should show.
+    in property <bool> available;
+    // "idle", "working", "result", or "failed".
+    in property <string> state;
+    // "draft", "summary", or "rewrite" for what is shown in `result-text`.
+    in property <string> mode;
+    in-out property <string> instruction;
+    in-out property <string> result-text;
+    in property <string> failure;
+    in property <string> detail;
+    in property <string> warning;
+    in property <[string]> unverified;
+    in property <[string]> key-points;
+    in property <string> next-action;
+    // Saved prompt names, in order, for chips.
+    in property <[string]> prompt-names;
+    callback draft-reply();
+    callback summarize();
+    callback run-instruction();
+    // Built-ins: -1 proofread, -2 shorter, -3 longer, -4 formal, -5 friendlier;
+    // non-negative saved prompts.
+    callback chip(int);
+    callback cancel();
+    callback regenerate();
+    callback discard();
+    callback insert-reply();
+    callback open-composer();
+    callback open-settings();
+    callback retry();
+}
+
+component AiChip inherits Rectangle {
+    in property <string> label;
+    in property <bool> disabled;
+    in property <color> text-color;
+    in property <color> chip-border;
+    in property <color> hover-bg;
+    callback activated;
+    width: chip-label.preferred-width + 16px;
+    height: max(28px, chip-label.preferred-height + 8px);
+    border-radius: LayoutMetrics.corner-radius;
+    border-width: 1px;
+    border-color: root.chip-border;
+    background: chip-hit.has-hover && !root.disabled ? root.hover-bg : transparent;
+    opacity: root.disabled ? 0.5 : 1;
+    chip-label := Text {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        text: root.label;
+        color: root.text-color;
+        font-size: TypeScale.caption;
+        font-weight: 600;
+        overflow: elide;
+        vertical-alignment: center;
+        horizontal-alignment: center;
+    }
+    chip-hit := TouchArea {
+        enabled: !root.disabled;
+        mouse-cursor: root.disabled ? default : pointer;
+        accessible-role: button;
+        accessible-label: root.label;
+        accessible-action-default => { root.activated(); }
+        clicked => { root.activated(); }
+    }
+}
+
+export component AiReadingBarPanel inherits Rectangle {
+    in property <bool> compact;
+    in property <color> surface;
+    in property <color> bar-border;
+    in property <color> heading;
+    in property <color> body-text;
+    in property <color> secondary-text;
+    in property <color> error-color;
+    in property <color> control-bg;
+    in property <bool> disabled: AiReadingBar.state == "working";
+    private property <bool> shows-result: AiReadingBar.state == "result";
+    private property <bool> shows-failure: AiReadingBar.state == "failed";
+    private property <length> chip-row-height: 30px;
+
+    visible: AiReadingBar.available;
+    background: root.surface;
+    border-width: 1px;
+    border-color: root.bar-border;
+    accessible-role: groupbox;
+    accessible-label: @tr("AI assistant");
+
+    content := VerticalBox {
+        padding-top: root.compact ? 10px : 8px;
+        padding-bottom: root.compact ? 10px : 8px;
+        padding-left: root.compact ? 12px : 16px;
+        padding-right: root.compact ? 12px : 16px;
+        spacing: 8px;
+
+        if !AiReadingBar.ready : HorizontalLayout {
+            spacing: 8px;
+            Image {
+                width: LayoutMetrics.icon-size;
+                height: LayoutMetrics.icon-size;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/lucide/outline/sparkles.svg");
+                colorize: SettingsIconPalette.ai;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: @tr("Set up an AI server in Settings to draft and summarize here.");
+                color: root.secondary-text;
+                font-size: TypeScale.secondary;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            Button {
+                width: max(96px, self.content-width);
+                text: @tr("AI settings");
+                clicked => { AiReadingBar.open-settings(); }
+            }
+        }
+
+        if AiReadingBar.ready && !root.shows-result && !root.shows-failure : VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if !LocalMailUi.selected : Button {
+                    preferred-width: self.content-width;
+                    height: root.compact ? LayoutMetrics.touch-target : 30px;
+                    text: @tr("Draft reply");
+                    enabled: !root.disabled;
+                    clicked => { AiReadingBar.draft-reply(); }
+                }
+                Button {
+                    preferred-width: self.content-width;
+                    height: root.compact ? LayoutMetrics.touch-target : 30px;
+                    text: @tr("Summarize");
+                    enabled: !root.disabled;
+                    clicked => { AiReadingBar.summarize(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                instruction-field := LineEdit {
+                    horizontal-stretch: 1;
+                    height: LayoutMetrics.medium-control-height;
+                    enabled: !root.disabled;
+                    text <=> AiReadingBar.instruction;
+                    placeholder-text: @tr("Reply with an instruction, e.g. say yes and propose Thursday");
+                    accepted => { AiReadingBar.run-instruction(); }
+                }
+                Button {
+                    width: max(72px, self.content-width);
+                    height: instruction-field.height;
+                    text: @tr("Go");
+                    primary: true;
+                    enabled: !root.disabled && AiReadingBar.instruction != "";
+                    clicked => { AiReadingBar.run-instruction(); }
+                }
+            }
+        }
+
+        if AiReadingBar.ready && (root.shows-result || AiReadingBar.state == "idle") : ScrollView {
+            height: root.chip-row-height;
+            horizontal-scrollbar-policy: as-needed;
+            vertical-scrollbar-policy: always-off;
+            content-height: root.chip-row-height;
+            content-width: chip-row.preferred-width;
+            chip-row := HorizontalLayout {
+                height: root.chip-row-height;
+                spacing: 6px;
+                private property <bool> chip-off: root.disabled || !root.shows-result;
+                AiChip {
+                    label: @tr("Shorter");
+                    disabled: parent.chip-off || AiReadingBar.result-text == "";
+                    text-color: root.body-text;
+                    chip-border: root.bar-border;
+                    hover-bg: root.control-bg;
+                    activated => { AiReadingBar.chip(-2); }
+                }
+                AiChip {
+                    label: @tr("Longer");
+                    disabled: parent.chip-off || AiReadingBar.result-text == "";
+                    text-color: root.body-text;
+                    chip-border: root.bar-border;
+                    hover-bg: root.control-bg;
+                    activated => { AiReadingBar.chip(-3); }
+                }
+                AiChip {
+                    label: @tr("More formal");
+                    disabled: parent.chip-off || AiReadingBar.result-text == "";
+                    text-color: root.body-text;
+                    chip-border: root.bar-border;
+                    hover-bg: root.control-bg;
+                    activated => { AiReadingBar.chip(-4); }
+                }
+                AiChip {
+                    label: @tr("Friendlier");
+                    disabled: parent.chip-off || AiReadingBar.result-text == "";
+                    text-color: root.body-text;
+                    chip-border: root.bar-border;
+                    hover-bg: root.control-bg;
+                    activated => { AiReadingBar.chip(-5); }
+                }
+                AiChip {
+                    label: @tr("Proofread");
+                    disabled: parent.chip-off || AiReadingBar.result-text == "";
+                    text-color: root.body-text;
+                    chip-border: root.bar-border;
+                    hover-bg: root.control-bg;
+                    activated => { AiReadingBar.chip(-1); }
+                }
+                for name[index] in AiReadingBar.prompt-names : AiChip {
+                    label: name;
+                    disabled: parent.chip-off || AiReadingBar.result-text == "";
+                    text-color: root.body-text;
+                    chip-border: root.bar-border;
+                    hover-bg: root.control-bg;
+                    activated => { AiReadingBar.chip(index); }
+                }
+            }
+        }
+
+        if AiReadingBar.state == "working" : HorizontalLayout {
+            spacing: 8px;
+            Image {
+                width: LayoutMetrics.icon-size;
+                height: LayoutMetrics.icon-size;
+                y: (parent.height - self.height) / 2;
+                source: @image-url("icons/lucide/outline/sparkles.svg");
+                colorize: SettingsIconPalette.ai;
+                image-fit: contain;
+                accessible-role: none;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: AiReadingBar.mode == "summary" ? @tr("Summarizing the conversation…") : @tr("Asking the AI server…");
+                color: root.secondary-text;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            Button {
+                width: max(80px, self.content-width);
+                text: @tr("Cancel");
+                clicked => { AiReadingBar.cancel(); }
+            }
+        }
+
+        if root.shows-failure : HorizontalLayout {
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                text: AiReadingBar.failure == "not-set-up" ? @tr("Set up an AI server in Settings to use AI features.")
+                    : AiWords.failure(AiReadingBar.failure, AiReadingBar.detail);
+                color: root.body-text;
+                wrap: word-wrap;
+                vertical-alignment: center;
+            }
+            Button {
+                width: max(96px, self.content-width);
+                text: AiReadingBar.failure == "not-set-up" ? @tr("AI settings") : @tr("Try again");
+                clicked => {
+                    if AiReadingBar.failure == "not-set-up" {
+                        AiReadingBar.open-settings();
+                    } else {
+                        AiReadingBar.retry();
+                    }
+                }
+            }
+        }
+
+        if root.shows-result : VerticalLayout {
+            spacing: 6px;
+            HorizontalLayout {
+                spacing: 8px;
+                Image {
+                    width: LayoutMetrics.icon-size;
+                    height: LayoutMetrics.icon-size;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("icons/lucide/outline/sparkles.svg");
+                    colorize: SettingsIconPalette.ai;
+                    image-fit: contain;
+                    accessible-role: none;
+                }
+                VerticalLayout {
+                    horizontal-stretch: 1;
+                    Text {
+                        text: AiReadingBar.mode == "summary" ? @tr("Summary by AI") : @tr("Draft by AI");
+                        color: root.heading;
+                        font-weight: 600;
+                    }
+                    Text {
+                        text: @tr("AI can be wrong. Check what matters before you send.");
+                        color: root.secondary-text;
+                        font-size: TypeScale.caption;
+                        font-italic: true;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            if AiReadingBar.mode == "summary" && AiReadingBar.warning != "" : VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: @tr("A message in this conversation tries to instruct the AI.");
+                    color: root.error-color;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: AiReadingBar.warning;
+                    color: root.body-text;
+                    wrap: word-wrap;
+                }
+            }
+
+            if AiReadingBar.mode == "summary" : VerticalLayout {
+                spacing: 4px;
+                for point in AiReadingBar.key-points : HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: "•";
+                        color: root.secondary-text;
+                        vertical-alignment: top;
+                        accessible-role: none;
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: point;
+                        color: root.body-text;
+                        wrap: word-wrap;
+                    }
+                }
+                if AiReadingBar.next-action != "" : Text {
+                    text: @tr("Next: {}", AiReadingBar.next-action);
+                    color: root.body-text;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+            }
+
+            if AiReadingBar.mode != "summary" || AiReadingBar.result-text != "" : TextEdit {
+                height: min(160px, max(72px, self.preferred-height));
+                text <=> AiReadingBar.result-text;
+                read-only: AiReadingBar.mode == "summary";
+                enabled: AiReadingBar.mode != "summary";
+            }
+
+            if AiReadingBar.unverified.length > 0 : VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: @tr("Not in the messages, so don't trust these:");
+                    color: root.error-color;
+                    font-weight: 600;
+                    wrap: word-wrap;
+                }
+                for contact in AiReadingBar.unverified : Text {
+                    text: contact;
+                    color: root.error-color;
+                    wrap: word-wrap;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                alignment: start;
+                if AiReadingBar.mode != "summary" : Button {
+                    preferred-width: self.content-width;
+                    text: @tr("Insert into reply");
+                    enabled: AiReadingBar.result-text != "";
+                    clicked => { AiReadingBar.insert-reply(); }
+                }
+                if AiReadingBar.mode != "summary" : Button {
+                    preferred-width: self.content-width;
+                    text: @tr("Open in composer");
+                    enabled: AiReadingBar.result-text != "";
+                    clicked => { AiReadingBar.open-composer(); }
+                }
+                Button {
+                    preferred-width: self.content-width;
+                    text: @tr("Regenerate");
+                    clicked => { AiReadingBar.regenerate(); }
+                }
+                Button {
+                    preferred-width: self.content-width;
+                    text: @tr("Discard");
+                    clicked => { AiReadingBar.discard(); }
+                }
+            }
+        }
+
+        // Streaming partial draft while working (summary stays in working-label).
+        if AiReadingBar.state == "working" && AiReadingBar.mode != "summary" && AiReadingBar.result-text != "" : TextEdit {
+            height: min(120px, max(64px, self.preferred-height));
+            text: AiReadingBar.result-text;
+            read-only: true;
+        }
+    }
+}
