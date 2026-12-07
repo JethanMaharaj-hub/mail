@@ -387,6 +387,7 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            oauth_parent_id: None,
         }
     }
 
@@ -644,6 +645,7 @@ mod tests {
             can_create_top_level_mailbox: true,
             server_keeps_mail_days: None,
             caught_up_at: None,
+            oauth_parent_id: None,
         };
         let folder = |id, account_id, parent_id, name: &str, role: Option<&str>| FolderInfo {
             id,

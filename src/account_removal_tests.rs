@@ -29,6 +29,7 @@ fn account(id: i64) -> Account {
         can_create_top_level_mailbox: true,
         server_keeps_mail_days: None,
         caught_up_at: None,
+        oauth_parent_id: None,
     }
 }
 fn config(account: &Account) -> AccountConfig {
