@@ -666,6 +666,8 @@ export component SettingsDialog inherits Rectangle {
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
+    callback add_shared_mailbox(int, string);
+    in-out property <string> shared_mailbox_email: "";
     callback cancel_oauth();
     callback save_oauth_app(string, string, string);
     // Sign-in settings, shared with the welcome screen's. Saving closes it.
@@ -3200,7 +3202,9 @@ export component SettingsDialog inherits Rectangle {
 
                                 // The header, and the server's words about a failure.
                                 private property <length> collapsed-height: account.sync_error != "" ? sync-error.y + sync-error.height + 12px : account-header.height;
-                                private property <length> name-end: name-row.y + name-row.height - self.select-end;
+                                private property <length> shared-mailbox-block-end: account.oauth_parent_id > 0 ? shared-mailbox-info.y + shared-mailbox-info.height
+                                    : (account.provider == "microsoft" && account.mail_protocol == "imap" ? shared-mailbox-add.y + shared-mailbox-add.height : name-row.y + name-row.height);
+                                private property <length> name-end: shared-mailbox-block-end - self.select-end;
                                 private property <length> history-end: history-row.y + history-row.height - self.select-end;
                                 private property <length> download-end: self.has-download ? download-row.y + download-row.height - self.select-end : self.history-end;
                                 private property <length> check-end: check-row.y + check-row.height - self.select-end;
@@ -3429,6 +3433,50 @@ export component SettingsDialog inherits Rectangle {
                                                 title-color: root.body-text;
                                                 description-color: root.faint-text;
                                                 committed(name) => { root.save_account_name(account.id, name); }
+                                            }
+                                            shared-mailbox-info := SettingsCard {
+                                                visible: account.oauth_parent_id > 0;
+                                                x: name-row.x;
+                                                y: name-row.y + name-row.height + 10px;
+                                                width: name-row.width;
+                                                title: @tr("Shared mailbox");
+                                                description: account.oauth_parent_email == "" ? @tr("Uses your Microsoft sign-in to open this mailbox.")
+                                                    : @tr("Uses the sign-in from {} to open this mailbox.", account.oauth_parent_email);
+                                                surface: root.surface;
+                                                card-border-color: root.border-subtle;
+                                                heading: root.heading;
+                                                secondary-text: root.faint-text;
+                                            }
+                                            shared-mailbox-add := VerticalLayout {
+                                                visible: account.provider == "microsoft" && account.oauth_parent_id == 0 && account.mail_protocol == "imap";
+                                                x: name-row.x;
+                                                y: name-row.y + name-row.height + 10px;
+                                                width: name-row.width;
+                                                spacing: 8px;
+                                                Text {
+                                                    text: @tr("Add a Microsoft 365 shared mailbox you have Full Access to. Flectar opens it with your existing Outlook sign-in.");
+                                                    color: root.faint-text;
+                                                    font-size: TypeScale.caption;
+                                                    wrap: word-wrap;
+                                                }
+                                                HorizontalLayout {
+                                                    spacing: 8px;
+                                                    LineEdit {
+                                                        horizontal-stretch: 1;
+                                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving;
+                                                        text <=> root.shared_mailbox_email;
+                                                        placeholder-text: @tr("Shared mailbox address");
+                                                    }
+                                                    Button {
+                                                        text: @tr("Add");
+                                                        enabled: !root.account_setup_in_progress && !root.oauth_in_progress && !root.oauth_settings_saving && root.shared_mailbox_email != "";
+                                                        primary: true;
+                                                        clicked => {
+                                                            root.add_shared_mailbox(account.id, root.shared_mailbox_email);
+                                                            root.shared_mailbox_email = "";
+                                                        }
+                                                    }
+                                                }
                                             }
                                             history-row := SettingsSelectRow {
                                                 x: name-row.x;

@@ -60,7 +60,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
         return None;
     }
     let servers = &flectar_mail_core::accounts::providers::GMAIL;
-    Some(AccountConfig {
+        Some(AccountConfig {
         id: 0,
         email: address.trim().into(),
         display_name: None,
@@ -77,6 +77,7 @@ fn gmail_mail_transport(address: &str, protocol: MailProtocol) -> Option<Account
         smtp_host: servers.smtp_host.into(),
         smtp_port: servers.smtp_port,
         settings: flectar_mail_core::models::AccountSettings::new(servers.connection()),
+        oauth_parent_id: None,
     })
 }
 
@@ -484,6 +485,15 @@ pub(super) fn apply_connected_accounts(
                 carddav_username: carddav
                     .map(|connection| connection.username.clone())
                     .unwrap_or_else(|| config.username.clone())
+                    .into(),
+                oauth_parent_id: account
+                    .oauth_parent_id
+                    .and_then(|id| i32::try_from(id).ok())
+                    .unwrap_or(0),
+                oauth_parent_email: account
+                    .oauth_parent_id
+                    .and_then(|parent_id| configs.get(&parent_id).map(|parent| parent.email.clone()))
+                    .unwrap_or_default()
                     .into(),
             })
         })

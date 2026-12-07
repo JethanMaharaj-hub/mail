@@ -250,10 +250,15 @@ const PER_DEVICE_CONNECTION_SETTINGS: &[&str] = &["proxy", "serverTimeoutSecs"];
 /// itself. Every field is there, null when empty.
 fn account_body(
     config: &crate::models::AccountConfig,
+    parent_email: Option<&str>,
     settings: &Settings,
     sort_order: i64,
 ) -> Result<Value> {
-    let mut body = serde_json::to_value(PortableAccountConfig::from(config))?;
+    let portable = PortableAccountConfig {
+        oauth_parent_email: parent_email.map(str::to_owned),
+        ..PortableAccountConfig::from(config)
+    };
+    let mut body = serde_json::to_value(portable)?;
     if let Some(account_settings) = body.get_mut("settings").and_then(Value::as_object_mut) {
         for key in PER_DEVICE_ACCOUNT_SETTINGS {
             account_settings.remove(*key);
@@ -350,9 +355,23 @@ pub(crate) fn snapshot(
             continue;
         };
         let sort_order = sort_orders.get(&config.id).copied().unwrap_or_default();
+        let parent_email = config.oauth_parent_id.and_then(|parent_id| {
+            repo::accounts::get_config(conn, parent_id)
+                .ok()
+                .flatten()
+                .map(|parent| parent.email)
+        });
         records.insert(
             id,
-            entry(ACCOUNT, account_body(&config, &settings, sort_order)?),
+            entry(
+                ACCOUNT,
+                account_body(
+                    &config,
+                    parent_email.as_deref(),
+                    &settings,
+                    sort_order,
+                )?,
+            ),
         );
     }
 
@@ -1061,28 +1080,49 @@ fn apply_account(
             account_settings.keep_on_server = Default::default();
             // Signing and encrypting need this device's own keys.
             account_settings.security = Default::default();
-            let local_id = repo::accounts::insert_with_sync_state(
-                conn,
-                &repo::accounts::NewAccount {
-                    email: config.email.trim(),
-                    display_name: config.display_name.as_deref(),
-                    avatar_url: None,
-                    provider: config.provider,
-                    auth_kind: config.auth_kind,
-                    mail_protocol: config.mail_protocol,
-                    username: config.username.trim(),
-                    jmap_url: config.jmap_url.trim(),
-                    jmap_account_id: None,
-                    incoming_host: config.incoming_host.trim(),
-                    incoming_port: config.incoming_port,
-                    smtp_host: config.smtp_host.trim(),
-                    smtp_port: config.smtp_port,
-                },
-                &account_settings,
-                // Signed out until its password or sign-in arrives, or the
-                // user signs in here.
-                "needs_reauth",
-            )?;
+            let new_account = repo::accounts::NewAccount {
+                email: config.email.trim(),
+                display_name: config.display_name.as_deref(),
+                avatar_url: None,
+                provider: config.provider,
+                auth_kind: config.auth_kind,
+                mail_protocol: config.mail_protocol,
+                username: config.username.trim(),
+                jmap_url: config.jmap_url.trim(),
+                jmap_account_id: None,
+                incoming_host: config.incoming_host.trim(),
+                incoming_port: config.incoming_port,
+                smtp_host: config.smtp_host.trim(),
+                smtp_port: config.smtp_port,
+            };
+            let parent_id = config
+                .oauth_parent_email
+                .as_deref()
+                .and_then(|parent| {
+                    repo::accounts::find_by_mailbox(conn, parent)
+                        .ok()
+                        .flatten()
+                        .map(|account| account.id)
+                });
+            let local_id = match parent_id {
+                Some(parent_id) => repo::accounts::insert_microsoft_shared_mailbox(
+                    conn,
+                    parent_id,
+                    &new_account,
+                    &account_settings,
+                )?,
+                None if config.oauth_parent_email.is_some() => {
+                    return Ok(Outcome::Ignored);
+                }
+                None => repo::accounts::insert_with_sync_state(
+                    conn,
+                    &new_account,
+                    &account_settings,
+                    // Signed out until its password or sign-in arrives, or the
+                    // user signs in here.
+                    "needs_reauth",
+                )?,
+            };
             conn.execute(
                 "UPDATE accounts SET sync_id = ?1, name = ?2 WHERE id = ?3",
                 params![sync_id, name, local_id],
@@ -1090,6 +1130,11 @@ fn apply_account(
             local_id
         }
     };
+    if let Some(parent_email) = config.oauth_parent_email.as_deref() {
+        if let Some(parent) = repo::accounts::find_by_mailbox(conn, parent_email)? {
+            let _ = repo::accounts::set_oauth_parent(conn, local_id, parent.id);
+        }
+    }
     if let Some(sort_order) = body.get("sortOrder").and_then(Value::as_i64) {
         conn.execute(
             "UPDATE accounts SET sort_order = ?1 WHERE id = ?2",
@@ -1944,7 +1989,7 @@ mod tests {
         let remote = |conn: &Connection, local: i64| {
             let config = repo::accounts::get_config(conn, local).unwrap().unwrap();
             let settings = repo::settings::get(conn).unwrap();
-            entry(ACCOUNT, account_body(&config, &settings, 0).unwrap())
+            entry(ACCOUNT, account_body(&config, None, &settings, 0).unwrap())
         };
 
         // This device's id is the larger one: it adopts the other device's.
@@ -1995,7 +2040,7 @@ mod tests {
         let mut hidden = shown.clone();
         hidden.settings.hidden_folders.insert("Notes".into());
         let record = |config: &crate::models::AccountConfig| {
-            entry(ACCOUNT, account_body(config, &settings, 0).unwrap())
+            entry(ACCOUNT, account_body(config, None, &settings, 0).unwrap())
         };
         assert_eq!(record(&shown).body["settings"]["hiddenFolders"], json!([]));
 
@@ -2051,7 +2096,7 @@ mod tests {
             .folder_roles
             .insert(roles::SENT.into(), "Sent Items".into());
         let record = |config: &crate::models::AccountConfig| {
-            entry(ACCOUNT, account_body(config, &settings, 0).unwrap())
+            entry(ACCOUNT, account_body(config, None, &settings, 0).unwrap())
         };
         assert_eq!(
             record(&automatic).body["settings"]["folderRoles"],
@@ -2981,7 +3026,7 @@ mod tests {
         let mut config = repo::accounts::get_config(&conn, id).unwrap().unwrap();
         config.settings.security.sign_by_default = true;
         config.settings.security.signing_fingerprint = "F".repeat(40);
-        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        let body = account_body(&config, None, &Settings::default(), 0).unwrap();
         assert!(body["settings"].get("security").is_none(), "{body}");
 
         // Another device's settings leave this device's own alone.
@@ -3004,7 +3049,7 @@ mod tests {
         let there = account(&named, "me@example.com", &sync_id);
         repo::accounts::set_name(&named, there, Some("Shop")).unwrap();
         let config = repo::accounts::get_config(&named, there).unwrap().unwrap();
-        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        let body = account_body(&config, None, &Settings::default(), 0).unwrap();
         assert_eq!(body["name"], "Shop");
 
         // The other device takes the name, kept on one line.
@@ -3012,7 +3057,7 @@ mod tests {
         let here = account(&conn, "me@example.com", &sync_id);
         let previous = entry(ACCOUNT, {
             let config = repo::accounts::get_config(&conn, here).unwrap().unwrap();
-            account_body(&config, &Settings::default(), 0).unwrap()
+            account_body(&config, None, &Settings::default(), 0).unwrap()
         });
         let mut next = body.clone();
         next["name"] = json!("  Corner\n shop ");
@@ -3058,7 +3103,7 @@ mod tests {
         config.settings.connection.server_timeout_secs = Some(120);
         config.settings.download = crate::models::DownloadPolicy::Everything;
         config.settings.unsynced_folders.insert("Archive".into());
-        let body = account_body(&config, &Settings::default(), 0).unwrap();
+        let body = account_body(&config, None, &Settings::default(), 0).unwrap();
         assert!(body["settings"].get("checkInterval").is_none(), "{body}");
         assert!(body["settings"].get("download").is_none(), "{body}");
         assert!(body["settings"].get("unsyncedFolders").is_none(), "{body}");

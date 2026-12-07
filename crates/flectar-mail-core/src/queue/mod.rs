@@ -1575,7 +1575,10 @@ async fn send_action(
                 );
                 ctx.tokens.invalidate(config.id).await;
                 let retry_auth = smtp::SmtpAuth::XOAuth2(
-                    ctx.tokens.access_token(config.id, config.provider).await?,
+                    ctx
+                        .tokens
+                        .access_token(config.oauth_credentials_account_id(), config.provider)
+                        .await?,
                 );
                 smtp::send_raw_before(
                     config,

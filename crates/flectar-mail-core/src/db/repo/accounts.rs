@@ -29,6 +29,7 @@ fn account_from_row(row: &Row) -> rusqlite::Result<Account> {
             }
         }),
         caught_up_at: row.get("caught_up_at")?,
+        oauth_parent_id: row.get("oauth_parent_id")?,
     })
 }
 
@@ -52,6 +53,7 @@ fn config_from_row(row: &Row) -> rusqlite::Result<AccountConfig> {
         smtp_host: row.get("smtp_host")?,
         smtp_port: row.get("smtp_port")?,
         settings,
+        oauth_parent_id: row.get("oauth_parent_id")?,
     })
 }
 
@@ -75,7 +77,7 @@ pub fn list_configs(conn: &Connection) -> Result<Vec<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
                 mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
-                incoming_port, smtp_host, smtp_port, settings_json
+                incoming_port, smtp_host, smtp_port, settings_json, oauth_parent_id
          FROM accounts
          WHERE sync_state <> ?1 AND mail_protocol <> 'local'
          ORDER BY sort_order, id",
@@ -90,7 +92,7 @@ pub fn get_config(conn: &Connection, id: i64) -> Result<Option<AccountConfig>> {
     let mut stmt = conn.prepare(
         "SELECT id, email, display_name, name, avatar_url, provider, auth_kind,
                 mail_protocol, username, jmap_url, jmap_account_id, incoming_host,
-                incoming_port, smtp_host, smtp_port, settings_json
+                incoming_port, smtp_host, smtp_port, settings_json, oauth_parent_id
          FROM accounts WHERE id = ?1 AND mail_protocol <> 'local'",
     )?;
     Ok(stmt.query_row(params![id], config_from_row).optional()?)
@@ -201,9 +203,9 @@ pub fn insert_with_sync_state(
                                jmap_url, jmap_account_id,
                                incoming_host, incoming_port, smtp_host, smtp_port, created_at,
                                sort_order, settings_json, sync_state,
-                               can_create_top_level_mailbox)
+                               can_create_top_level_mailbox, oauth_parent_id)
          VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,
-                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?15, ?16, ?17)",
+                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?15, ?16, ?17, ?18)",
         params![
             a.email,
             a.display_name,
@@ -222,6 +224,7 @@ pub fn insert_with_sync_state(
             settings_json,
             sync_state,
             can_create_top_level_mailbox,
+            None::<i64>,
         ],
     )?;
     let account_id = conn.last_insert_rowid();
@@ -239,6 +242,94 @@ pub fn insert_with_sync_state(
         MailProtocol::Local => unreachable!("refused above"),
     }
     Ok(account_id)
+}
+
+/// A Microsoft 365 shared mailbox row linked to an existing OAuth parent account.
+pub fn insert_microsoft_shared_mailbox(
+    conn: &Connection,
+    parent_id: i64,
+    a: &NewAccount,
+    settings: &AccountSettings,
+) -> Result<i64> {
+    let parent = get_config(conn, parent_id)?
+        .ok_or_else(|| crate::error::CoreError::NotFound(format!("account {parent_id}")))?;
+    if parent.provider != Provider::Microsoft
+        || parent.auth_kind != AuthKind::Oauth2
+        || parent.mail_protocol != MailProtocol::Imap
+        || parent.oauth_parent_id.is_some()
+    {
+        return Err(crate::error::CoreError::Other(
+            "shared mailboxes can only be added to a signed-in Microsoft account".into(),
+        ));
+    }
+    if same_mailbox(&parent.email, a.email) {
+        return Err(crate::error::CoreError::Other(
+            "that address is already the signed-in account".into(),
+        ));
+    }
+    if find_by_mailbox(conn, a.email)?.is_some() {
+        return Err(crate::error::CoreError::Other(format!(
+            "{} is already added as another account",
+            a.email.trim()
+        )));
+    }
+
+    let settings_json = serde_json::to_string(settings)?;
+    conn.execute(
+        "INSERT INTO accounts (email, display_name, avatar_url, provider, auth_kind, mail_protocol, username,
+                               jmap_url, jmap_account_id,
+                               incoming_host, incoming_port, smtp_host, smtp_port, created_at,
+                               sort_order, settings_json, sync_state,
+                               can_create_top_level_mailbox, oauth_parent_id)
+         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,
+                 COALESCE((SELECT MAX(sort_order) + 1 FROM accounts), 0), ?15, 'idle', 1, ?16)",
+        params![
+            a.email,
+            a.display_name,
+            a.avatar_url,
+            a.provider,
+            a.auth_kind,
+            a.mail_protocol,
+            a.username,
+            a.jmap_url,
+            a.jmap_account_id,
+            a.incoming_host,
+            a.incoming_port,
+            a.smtp_host,
+            a.smtp_port,
+            now_ms(),
+            settings_json,
+            parent_id,
+        ],
+    )?;
+    let account_id = conn.last_insert_rowid();
+    conn.execute(
+        "INSERT INTO sender_identities (
+           account_id,email,display_name,is_primary,is_provider_default,
+           verification_status,last_synced_at
+         ) VALUES (?1,?2,?3,1,1,'accepted',?4)",
+        params![account_id, a.email, a.display_name, now_ms()],
+    )?;
+    Ok(account_id)
+}
+
+pub fn set_oauth_parent(conn: &Connection, account_id: i64, parent_id: i64) -> Result<()> {
+    let changed = conn.execute(
+        "UPDATE accounts SET oauth_parent_id = ?2 WHERE id = ?1",
+        params![account_id, parent_id],
+    )?;
+    if changed == 0 {
+        return Err(crate::error::CoreError::NotFound(format!("account {account_id}")));
+    }
+    Ok(())
+}
+
+pub fn oauth_child_ids(conn: &Connection, parent_id: i64) -> Result<Vec<i64>> {
+    let mut statement =
+        conn.prepare("SELECT id FROM accounts WHERE oauth_parent_id = ?1 ORDER BY id")?;
+    Ok(statement
+        .query_map(params![parent_id], |row| row.get(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?)
 }
 
 pub fn set_settings(conn: &Connection, id: i64, settings: &AccountSettings) -> Result<()> {
@@ -501,10 +592,17 @@ pub fn set_signed_in_address(conn: &Connection, id: i64, email: &str) -> Result<
         )));
     }
 
-    conn.execute(
-        "UPDATE accounts SET email = ?2, username = ?2 WHERE id = ?1",
-        params![id, email],
-    )?;
+    if config.oauth_parent_id.is_none() {
+        conn.execute(
+            "UPDATE accounts SET email = ?2, username = ?2 WHERE id = ?1",
+            params![id, email],
+        )?;
+    } else {
+        conn.execute(
+            "UPDATE accounts SET email = ?2 WHERE id = ?1",
+            params![id, email],
+        )?;
+    }
     // The identity keeps its settings under the new spelling, unless the
     // provider already listed that spelling.
     conn.execute(
@@ -557,6 +655,19 @@ pub fn set_sync_state_with_error(
     error: Option<&str>,
 ) -> Result<()> {
     update_sync_state_with_error(conn, id, state, error, None)?;
+    if state == "needs_reauth" {
+        conn.execute(
+            "UPDATE accounts SET sync_state = ?2, sync_error = ?3
+             WHERE oauth_parent_id = ?1 AND sync_state <> ?2",
+            params![id, state, error],
+        )?;
+    } else if state == "idle" {
+        conn.execute(
+            "UPDATE accounts SET sync_state = 'idle', sync_error = NULL
+             WHERE oauth_parent_id = ?1 AND sync_state = 'needs_reauth'",
+            params![id],
+        )?;
+    }
     Ok(())
 }
 
@@ -656,6 +767,64 @@ mod tests {
             )
             .unwrap();
         assert_eq!(entries, 0);
+    }
+
+    #[test]
+    fn microsoft_shared_mailbox_uses_parent_tokens_and_smtp_login() {
+        let conn = crate::db::testutil::conn();
+        let settings = settings();
+        let parent_id = insert_with_sync_state(
+            &conn,
+            &NewAccount {
+                email: "me@contoso.example",
+                display_name: None,
+                avatar_url: None,
+                provider: Provider::Microsoft,
+                auth_kind: AuthKind::Oauth2,
+                mail_protocol: MailProtocol::Imap,
+                username: "me@contoso.example",
+                jmap_url: "",
+                jmap_account_id: None,
+                incoming_host: "outlook.office365.com",
+                incoming_port: 993,
+                smtp_host: "smtp.office365.com",
+                smtp_port: 587,
+            },
+            &settings,
+            "idle",
+        )
+        .unwrap();
+        let mut shared_settings = settings.clone();
+        shared_settings.connection.smtp_username = Some("me@contoso.example".into());
+        let shared_id = insert_microsoft_shared_mailbox(
+            &conn,
+            parent_id,
+            &NewAccount {
+                email: "team@contoso.example",
+                display_name: None,
+                avatar_url: None,
+                provider: Provider::Microsoft,
+                auth_kind: AuthKind::Oauth2,
+                mail_protocol: MailProtocol::Imap,
+                username: "team@contoso.example",
+                jmap_url: "",
+                jmap_account_id: None,
+                incoming_host: "outlook.office365.com",
+                incoming_port: 993,
+                smtp_host: "smtp.office365.com",
+                smtp_port: 587,
+            },
+            &shared_settings,
+        )
+        .unwrap();
+        let config = get_config(&conn, shared_id).unwrap().unwrap();
+        assert_eq!(config.oauth_credentials_account_id(), parent_id);
+        assert_eq!(config.smtp_username(), "me@contoso.example");
+        set_sync_state_with_error(&conn, parent_id, "needs_reauth", Some("sign-in")).unwrap();
+        assert_eq!(
+            get(&conn, shared_id).unwrap().unwrap().sync_state,
+            "needs_reauth"
+        );
     }
 
     #[test]
