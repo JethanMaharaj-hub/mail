@@ -325,6 +325,33 @@ company's relay, takes it in **SMTP username**, with its own **SMTP password**,
 which stays in the system keyring like the account's. Without one, the SMTP
 server signs in with the account's password.
 
+### Microsoft 365 shared mailboxes
+
+After you connect a Microsoft account with Outlook sign-in, you can add a
+**shared mailbox** from its card in Settings → Accounts → **General**. Type the
+shared address (Exchange does not advertise shared mailboxes through autodiscover
+for IMAP) and choose **Add**. Flectar Mail shows the shared mailbox as its own
+account in the sidebar, syncs its folders through IMAP, and sends with **From**
+set to the shared address.
+
+Mail uses the same OAuth sign-in as your Microsoft account. IMAP signs in with
+SASL XOAUTH2, using your access token but the **shared mailbox address** as the
+username. SMTP still authenticates as you; the shared address appears only in
+**From**. You need **Full Access** to the shared mailbox in Exchange, and
+**Send As** or **Send on Behalf** permission to send from it. When Exchange
+refuses a send, the error names `SendAsDenied` and the addresses involved.
+
+Shared mailboxes reuse the parent account's token refresh and **Sign in again**
+flow. Removing the signed-in Microsoft account removes its shared mailboxes.
+Calendar, contacts, and Microsoft Graph mail are unchanged; shared mailboxes use
+IMAP and SMTP only.
+
+**Exchange admin (typical):** grant the user **Full Access** on the shared
+mailbox (so IMAP can open it) and either **Send As** (sends appear directly from
+the shared address) or **Send on Behalf** (recipients may see “on behalf of”).
+Autodiscover and IMAP/SMTP must stay enabled for the tenant as your Microsoft
+documentation requires.
+
 ## Special folders
 
 An IMAP account keeps sent mail, drafts, deleted mail, spam and archived mail

@@ -1091,7 +1091,10 @@ async fn imap_credentials(ctx: &SyncCtx, config: &AccountConfig) -> Result<ImapC
             })
         }
         AuthKind::Oauth2 => {
-            let token = ctx.tokens.access_token(config.id, config.provider).await?;
+            let token = ctx
+                .tokens
+                .access_token(config.oauth_credentials_account_id(), config.provider)
+                .await?;
             Ok(ImapCredentials::XOAuth2 {
                 user: config.username.clone(),
                 access_token: token,

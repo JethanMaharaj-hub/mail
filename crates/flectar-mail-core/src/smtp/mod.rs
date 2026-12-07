@@ -140,7 +140,11 @@ pub(crate) async fn account_auth(
 ) -> Result<SmtpAuth> {
     Ok(match config.auth_kind {
         AuthKind::Oauth2 => {
-            SmtpAuth::XOAuth2(ctx.tokens.access_token(config.id, config.provider).await?)
+            SmtpAuth::XOAuth2(
+                ctx.tokens
+                    .access_token(config.oauth_credentials_account_id(), config.provider)
+                    .await?,
+            )
         }
         AuthKind::Password if config.settings.connection.smtp_login == LoginMethod::None => {
             SmtpAuth::None

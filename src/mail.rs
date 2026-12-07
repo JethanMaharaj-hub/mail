@@ -3603,6 +3603,17 @@ impl CoreMailSource {
             .map_err(|error| error.to_string())
     }
 
+    pub async fn add_microsoft_shared_mailbox(
+        &self,
+        parent_id: i64,
+        email: String,
+    ) -> Result<Account, String> {
+        self.core
+            .add_microsoft_shared_mailbox(parent_id, email)
+            .await
+            .map_err(|error| error.to_string())
+    }
+
     pub async fn save_draft(&self, args: SaveDraftArgs) -> Result<i64, String> {
         self.core
             .save_draft(args)

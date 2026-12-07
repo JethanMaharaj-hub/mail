@@ -1016,6 +1016,10 @@ pub struct Account {
     /// then. `None` before its first complete check.
     #[serde(default)]
     pub caught_up_at: Option<i64>,
+    /// When set, this row is a Microsoft 365 shared mailbox that signs in with
+    /// [`Self::oauth_credentials_account_id`]'s OAuth tokens.
+    #[serde(default)]
+    pub oauth_parent_id: Option<i64>,
 }
 
 impl Account {
@@ -1086,9 +1090,19 @@ pub struct AccountConfig {
     pub smtp_host: String,
     pub smtp_port: u16,
     pub settings: AccountSettings,
+    pub oauth_parent_id: Option<i64>,
 }
 
 impl AccountConfig {
+    pub fn is_shared_mailbox(&self) -> bool {
+        self.oauth_parent_id.is_some()
+    }
+
+    /// Whose OAuth tokens authenticate IMAP and SMTP for this account.
+    pub fn oauth_credentials_account_id(&self) -> i64 {
+        self.oauth_parent_id.unwrap_or(self.id)
+    }
+
     /// The username the SMTP server is signed in with.
     pub fn smtp_username(&self) -> &str {
         self.settings
@@ -1141,6 +1155,10 @@ pub struct PortableAccountConfig {
     pub smtp_host: String,
     pub smtp_port: u16,
     pub settings: AccountSettings,
+    /// Parent Microsoft account address, for restoring shared mailboxes on
+    /// another device after the parent's sync id is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub oauth_parent_email: Option<String>,
 }
 
 impl From<&AccountConfig> for PortableAccountConfig {

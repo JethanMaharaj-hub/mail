@@ -1830,26 +1830,64 @@ impl Core {
                     {
                         continue;
                     }
-                    let id = repo::accounts::insert_with_sync_state(
-                        &transaction,
-                        &repo::accounts::NewAccount {
-                            email: config.email.trim(),
-                            display_name: config.display_name.as_deref(),
-                            avatar_url: None,
-                            provider: config.provider,
-                            auth_kind: config.auth_kind,
-                            mail_protocol: config.mail_protocol,
-                            username: config.username.trim(),
-                            jmap_url: config.jmap_url.trim(),
-                            jmap_account_id: None,
-                            incoming_host: config.incoming_host.trim(),
-                            incoming_port: config.incoming_port,
-                            smtp_host: config.smtp_host.trim(),
-                            smtp_port: config.smtp_port,
-                        },
-                        &config.settings,
-                        "needs_reauth",
-                    )?;
+                    let parent_id = config
+                        .oauth_parent_email
+                        .as_deref()
+                        .and_then(|parent| {
+                            repo::accounts::find_by_mailbox(&transaction, parent)
+                                .ok()
+                                .flatten()
+                                .map(|account| account.id)
+                        });
+                    let id = if let Some(parent_id) = parent_id {
+                        repo::accounts::insert_microsoft_shared_mailbox(
+                            &transaction,
+                            parent_id,
+                            &repo::accounts::NewAccount {
+                                email: config.email.trim(),
+                                display_name: config.display_name.as_deref(),
+                                avatar_url: None,
+                                provider: config.provider,
+                                auth_kind: config.auth_kind,
+                                mail_protocol: config.mail_protocol,
+                                username: config.username.trim(),
+                                jmap_url: config.jmap_url.trim(),
+                                jmap_account_id: None,
+                                incoming_host: config.incoming_host.trim(),
+                                incoming_port: config.incoming_port,
+                                smtp_host: config.smtp_host.trim(),
+                                smtp_port: config.smtp_port,
+                            },
+                            &config.settings,
+                        )?
+                    } else if config.oauth_parent_email.is_some() {
+                        return Err(CoreError::Other(format!(
+                            "add {} before its shared mailbox {}",
+                            config.oauth_parent_email.as_deref().unwrap_or("the parent account"),
+                            config.email.trim()
+                        )));
+                    } else {
+                        repo::accounts::insert_with_sync_state(
+                            &transaction,
+                            &repo::accounts::NewAccount {
+                                email: config.email.trim(),
+                                display_name: config.display_name.as_deref(),
+                                avatar_url: None,
+                                provider: config.provider,
+                                auth_kind: config.auth_kind,
+                                mail_protocol: config.mail_protocol,
+                                username: config.username.trim(),
+                                jmap_url: config.jmap_url.trim(),
+                                jmap_account_id: None,
+                                incoming_host: config.incoming_host.trim(),
+                                incoming_port: config.incoming_port,
+                                smtp_host: config.smtp_host.trim(),
+                                smtp_port: config.smtp_port,
+                            },
+                            &config.settings,
+                            "needs_reauth",
+                        )?
+                    };
                     let name = config.name.as_deref().and_then(clean_account_name);
                     repo::accounts::set_name(&transaction, id, name.as_deref())?;
                     imported += 1;
@@ -3277,11 +3315,19 @@ impl Core {
         account_id: i64,
         open_url: impl FnOnce(String) -> std::result::Result<(), String> + Send,
     ) -> Result<Account> {
-        let account = self
+        let mut account = self
             .db
             .read(move |conn| repo::accounts::get(conn, account_id))
             .await?
             .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        if let Some(parent_id) = account.oauth_parent_id {
+            account = self
+                .db
+                .read(move |conn| repo::accounts::get(conn, parent_id))
+                .await?
+                .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        }
+        let account_id = account.id;
         // Only OAuth mailboxes reauth through the browser; password/IMAP
         // accounts recover by re-entering credentials in the account editor.
         let google_scopes;
@@ -3317,6 +3363,63 @@ impl Core {
         self.reconnect(account, outcome).await
     }
 
+    /// Add a Microsoft 365 shared mailbox that uses `parent_id`'s OAuth tokens.
+    /// IMAP signs in with the shared address; SMTP keeps the signed-in user's
+    /// identity and sends with From set to the shared address.
+    pub async fn add_microsoft_shared_mailbox(
+        &self,
+        parent_id: i64,
+        email: String,
+    ) -> Result<Account> {
+        let email = email.trim().to_owned();
+        if email.is_empty() || !email.contains('@') {
+            return Err(CoreError::Other("enter the shared mailbox address".into()));
+        }
+        let parent = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, parent_id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        let mut settings = parent.settings.clone();
+        settings.connection.smtp_username = Some(parent.email.clone());
+        let id = self
+            .db
+            .write(move |conn| {
+                repo::accounts::insert_microsoft_shared_mailbox(
+                    conn,
+                    parent_id,
+                    &repo::accounts::NewAccount {
+                        email: &email,
+                        display_name: None,
+                        avatar_url: None,
+                        provider: Provider::Microsoft,
+                        auth_kind: AuthKind::Oauth2,
+                        mail_protocol: MailProtocol::Imap,
+                        username: &email,
+                        jmap_url: "",
+                        jmap_account_id: None,
+                        incoming_host: &parent.incoming_host,
+                        incoming_port: parent.incoming_port,
+                        smtp_host: &parent.smtp_host,
+                        smtp_port: parent.smtp_port,
+                    },
+                    &settings,
+                )
+            })
+            .await?;
+
+        let cfg = self
+            .db
+            .read(move |conn| repo::accounts::get_config(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))?;
+        self.spawn_actor(cfg).await;
+        self.db
+            .read(move |conn| repo::accounts::get(conn, id))
+            .await?
+            .ok_or_else(|| CoreError::NotFound("account".into()))
+    }
+
     /// Store a completed sign-in for an existing account and resume its sync,
     /// which waits paused while the account needs a sign-in.
     async fn reconnect(
@@ -3338,6 +3441,10 @@ impl Core {
     /// SyncNow; if no actor is live (e.g. right after launch), one starts so
     /// the credentials take effect.
     pub(crate) async fn resume_account(&self, account_id: i64) -> Result<()> {
+        let children = self
+            .db
+            .read(move |conn| repo::accounts::oauth_child_ids(conn, account_id))
+            .await?;
         self.db
             .write(move |conn| repo::accounts::set_sync_state(conn, account_id, "idle"))
             .await?;
@@ -3355,6 +3462,19 @@ impl Core {
                 .await?
                 .ok_or_else(|| CoreError::NotFound("account".into()))?;
             self.spawn_actor(cfg).await;
+        }
+        for child_id in children {
+            self.pace.account(child_id).signed_in();
+            if let Some(handle) = self.handles.read().await.get(&child_id) {
+                handle.send(SyncCmd::SyncNow { complete: None });
+            } else {
+                let cfg = self
+                    .db
+                    .read(move |conn| repo::accounts::get_config(conn, child_id))
+                    .await?
+                    .ok_or_else(|| CoreError::NotFound("account".into()))?;
+                self.spawn_actor(cfg).await;
+            }
         }
         Ok(())
     }
@@ -6056,7 +6176,10 @@ impl Core {
             },
             AuthKind::Oauth2 => imap::ImapCredentials::XOAuth2 {
                 user: config.username.clone(),
-                access_token: self.tokens.access_token(config.id, config.provider).await?,
+                access_token: self
+                    .tokens
+                    .access_token(config.oauth_credentials_account_id(), config.provider)
+                    .await?,
             },
         };
         imap::connect_as(

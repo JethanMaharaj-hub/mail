@@ -7407,6 +7407,62 @@ pub fn run(platform: PlatformContext) -> Result<(), Box<dyn std::error::Error>> 
     });
 
     let app_weak = app.as_weak();
+    let state_for_shared_mailbox = Rc::clone(&state);
+    let runtime_for_shared_mailbox = runtime.clone();
+    let ui_task_tx_for_shared_mailbox = ui_task_tx.clone();
+    app.on_add_shared_mailbox(move |parent_id, email| {
+        let Some(app) = app_weak.upgrade() else {
+            return;
+        };
+        let Some(core) = state_for_shared_mailbox.borrow().core.clone() else {
+            app.set_sync_status(UiMessage::plain(
+                "Local mail data is unavailable. Retry startup.",
+            ));
+            return;
+        };
+        let updates = ui_task_tx_for_shared_mailbox.clone();
+        let address = email.to_string();
+        runtime_for_shared_mailbox.spawn(async move {
+            let update = match core
+                .add_microsoft_shared_mailbox(i64::from(parent_id), address)
+                .await
+            {
+                Ok(account) => {
+                    let accounts = core.load_account_snapshot().await.ok();
+                    UiTaskUpdate {
+                        message: UiMessage::detail(
+                            "Added shared mailbox {}. Initial sync is running in the background.",
+                            account.email,
+                        ),
+                        accounts,
+                        calendar_connections: None,
+                        carddav_connections: None,
+                        calendar_error: None,
+                        account_removal: None,
+                        clear_account_form: false,
+                        finishes_account_setup: false,
+                        finishes_oauth: false,
+                        close_to_tray: None,
+                    }
+                }
+                Err(error) => UiTaskUpdate {
+                    message: UiMessage::detail("Could not add shared mailbox: {}", error),
+                    accounts: None,
+                    calendar_connections: None,
+                    carddav_connections: None,
+                    calendar_error: None,
+                    account_removal: None,
+                    clear_account_form: false,
+                    finishes_account_setup: false,
+                    finishes_oauth: false,
+                    close_to_tray: None,
+                },
+            };
+            let _ = updates.send(update).await;
+        });
+    });
+
+    let app_weak = app.as_weak();
     let state_for_oauth_cancel = Rc::clone(&state);
     app.on_cancel_oauth(move || {
         let Some(app) = app_weak.upgrade() else {

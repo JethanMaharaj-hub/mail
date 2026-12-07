@@ -442,6 +442,9 @@ export struct AccountRow {
     carddav_status: string,
     carddav_url: string,
     carddav_username: string,
+    // Parent account id when this row is a Microsoft 365 shared mailbox; 0 when none.
+    oauth_parent_id: int,
+    oauth_parent_email: string,
 }
 
 export struct EmailLink {
