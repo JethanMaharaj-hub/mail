@@ -52,6 +52,7 @@ fn config(account: &Account) -> AccountConfig {
             ConnectionSecurity::Tls,
             ConnectionSecurity::Tls,
         )),
+        oauth_parent_id: None,
     }
 }
 

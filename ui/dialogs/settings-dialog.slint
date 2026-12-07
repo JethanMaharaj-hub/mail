@@ -3202,8 +3202,11 @@ export component SettingsDialog inherits Rectangle {
 
                                 // The header, and the server's words about a failure.
                                 private property <length> collapsed-height: account.sync_error != "" ? sync-error.y + sync-error.height + 12px : account-header.height;
-                                private property <length> shared-mailbox-block-end: account.oauth_parent_id > 0 ? shared-mailbox-info.y + shared-mailbox-info.height
-                                    : (account.provider == "microsoft" && account.mail_protocol == "imap" ? shared-mailbox-add.y + shared-mailbox-add.height : name-row.y + name-row.height);
+                                // Use preferred heights, not laid-out y+height, so expanded
+                                // card height and shared-mailbox rows don't bind in a loop.
+                                private property <length> name-row-end: name-row.y + name-row.height;
+                                private property <length> shared-mailbox-block-end: account.oauth_parent_id > 0 ? name-row-end + 10px + shared-mailbox-info.preferred-height
+                                    : (account.provider == "microsoft" && account.mail_protocol == "imap" ? name-row-end + 10px + shared-mailbox-add.preferred-height : name-row-end);
                                 private property <length> name-end: shared-mailbox-block-end - self.select-end;
                                 private property <length> history-end: history-row.y + history-row.height - self.select-end;
                                 private property <length> download-end: self.has-download ? download-row.y + download-row.height - self.select-end : self.history-end;

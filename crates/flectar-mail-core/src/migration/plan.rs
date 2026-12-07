@@ -879,6 +879,7 @@ fn draft(
             smtp_host: mapping.smtp_host,
             smtp_port: mapping.smtp_port,
             settings,
+            oauth_parent_email: None,
         },
         aliases,
         signatures,

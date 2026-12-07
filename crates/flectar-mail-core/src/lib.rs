@@ -476,6 +476,7 @@ fn password_account_config(args: &AddPasswordAccountArgs, id: i64) -> AccountCon
         smtp_host: args.smtp_host.clone(),
         smtp_port: args.smtp_port,
         settings: AccountSettings::new(args.connection.clone()),
+        oauth_parent_id: None,
     }
 }
 
@@ -17369,6 +17370,7 @@ mod account_backup_import_tests {
             smtp_host: "smtp.example.com".into(),
             smtp_port: 465,
             settings: crate::db::testutil::account_settings(),
+            oauth_parent_email: None,
         }
     }
 

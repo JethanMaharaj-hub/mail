@@ -1268,6 +1268,7 @@ export component AppWindow inherits Window {
     callback suggest_account_settings(string);
     callback start_oauth(string);
     callback reauth_account(int);
+    callback add_shared_mailbox(int, string);
     callback cancel_oauth();
     callback save_oauth_app(string, string, string);
     callback save_oauth_apps(string, string, string);
@@ -2795,6 +2796,7 @@ export component AppWindow inherits Window {
             suggest_account_settings(email) => { root.suggest_account_settings(email); }
             start_oauth(provider) => { root.start_oauth(provider); }
             reauth_account(account-id) => { root.reauth_account(account-id); }
+            add_shared_mailbox(parent-id, email) => { root.add_shared_mailbox(parent-id, email); }
             cancel_oauth => { root.cancel_oauth(); }
             save_oauth_app(google-id, google-secret, microsoft-id) => {
                 root.save_oauth_app(google-id, google-secret, microsoft-id);

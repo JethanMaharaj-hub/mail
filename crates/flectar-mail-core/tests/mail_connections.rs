@@ -1434,6 +1434,7 @@ fn smtp_config(port: u16, mode: ConnectionSecurity, certificate: &str) -> Accoun
         smtp_host: "127.0.0.1".into(),
         smtp_port: port,
         settings: AccountSettings::new(settings_with_certificate(mode, certificate)),
+        oauth_parent_id: None,
     }
 }
 /// A relay that takes the message and then never answers must not hold the
@@ -2050,6 +2051,7 @@ async fn backup_import_preserves_transport_settings_and_rejects_private_keys() {
         smtp_host: "127.0.0.1".into(),
         smtp_port: 1025,
         settings: AccountSettings::new(settings(ConnectionSecurity::Starttls)),
+        oauth_parent_email: None,
     };
     core.import_account_configs(vec![config.clone()])
         .await
@@ -2091,6 +2093,7 @@ async fn another_gmail_spelling_does_not_edit_a_password_account() {
         smtp_host: "smtp.gmail.com".into(),
         smtp_port: 465,
         settings: AccountSettings::new(settings(ConnectionSecurity::Tls)),
+        oauth_parent_email: None,
     }])
     .await
     .unwrap();

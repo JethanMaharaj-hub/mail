@@ -1183,6 +1183,7 @@ impl From<&AccountConfig> for PortableAccountConfig {
                 settings.connection.proxy = crate::net::proxy::AccountProxy::App;
                 settings
             },
+            oauth_parent_email: None,
         }
     }
 }

@@ -177,6 +177,7 @@ fn imap_account(email: &str) -> PortableAccountConfig {
             ConnectionSecurity::Tls,
             ConnectionSecurity::Tls,
         )),
+        oauth_parent_email: None,
     }
 }
 

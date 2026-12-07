@@ -254,6 +254,7 @@ fn transport(
             incoming.security,
             smtp.map_or(ConnectionSecurity::Tls, |server| server.security),
         )),
+        oauth_parent_id: None,
     };
     Some((config, incoming.username.clone()))
 }

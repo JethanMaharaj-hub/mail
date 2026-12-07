@@ -274,6 +274,7 @@ mod tests {
                 ConnectionSecurity::Starttls,
                 ConnectionSecurity::Starttls,
             )),
+            oauth_parent_email: None,
         };
         let value = serde_json::to_value([&account]).unwrap();
         assert_eq!(value[0]["incomingHost"], "mail.example.test");

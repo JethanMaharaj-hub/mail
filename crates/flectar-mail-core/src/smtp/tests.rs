@@ -98,6 +98,7 @@ fn account(port: u16) -> AccountConfig {
         smtp_host: "127.0.0.1".into(),
         smtp_port: port,
         settings: crate::db::testutil::account_settings(),
+        oauth_parent_id: None,
     };
     config.settings.connection =
         MailConnectionSettings::new(ConnectionSecurity::Tls, ConnectionSecurity::None);
