@@ -10762,6 +10762,93 @@ impl Core {
         .await
     }
 
+    /// Like [`Self::ai_draft`], but streams answer text to `on_delta` as it
+    /// arrives. Voice drafting still uses one completion, then forwards the
+    /// whole answer through `on_delta` once.
+    pub async fn ai_draft_stream(
+        &self,
+        thread_id: Option<i64>,
+        reply_to_message_id: Option<i64>,
+        instruction: String,
+        sender_name: String,
+        voice: Option<bool>,
+        has_signature: bool,
+        mut on_delta: impl FnMut(&str) + Send,
+    ) -> Result<String> {
+        let settings = self.db.read(|conn| repo::settings::get(conn)).await?;
+        let cfg = self.ai_config_from(&settings, Scenario::Draft).await?;
+        let use_voice = voice.unwrap_or(settings.voice_drafting);
+
+        let (subject, context, reply_target) = match thread_id {
+            Some(tid) => {
+                let detail = self.get_thread(tid).await?;
+                (
+                    detail.thread.subject.clone(),
+                    ai::thread_context(&detail.messages, ai_budget(&settings)).json,
+                    ai::reply_target_line(&detail.messages, reply_to_message_id),
+                )
+            }
+            None => (String::new(), String::new(), String::new()),
+        };
+
+        if use_voice {
+            let query = format!("{subject}\n{instruction}");
+            let examples = self.voice_examples(&query, 3).await.unwrap_or_default();
+            let text = ai::chat(
+                &cfg,
+                ai::apply_language(
+                    ai::draft_prompt_voiced(
+                        &subject,
+                        &context,
+                        &reply_target,
+                        &instruction,
+                        ai::VoiceDraftContext {
+                            sender_name: &sender_name,
+                            profile: &settings.voice_profile,
+                            examples: &examples,
+                            has_signature,
+                        },
+                    ),
+                    &cfg,
+                ),
+            )
+            .await?;
+            if !text.is_empty() {
+                on_delta(&text);
+            }
+            return Ok(text);
+        }
+
+        let messages = ai::apply_language(
+            ai::draft_prompt(
+                &subject,
+                &context,
+                &reply_target,
+                &instruction,
+                &sender_name,
+                has_signature,
+            ),
+            &cfg,
+        );
+        ai::chat_stream(&cfg, messages, move |delta| on_delta(delta)).await
+    }
+
+    /// Like [`Self::ai_rewrite`], streaming the revised text through `on_delta`.
+    pub async fn ai_rewrite_stream(
+        &self,
+        text: String,
+        instruction: String,
+        mut on_delta: impl FnMut(&str) + Send,
+    ) -> Result<String> {
+        let cfg = self.ai_config(Scenario::Draft).await?;
+        let output =
+            ai::chat_stream(&cfg, ai::rewrite_prompt(&text, &instruction), move |delta| {
+                on_delta(delta);
+            })
+            .await?;
+        Ok(ai::strip_reasoning(&output).trim().to_owned())
+    }
+
     /// The user's draft, or the part of it they selected, changed as
     /// `instruction` says, in plain text for the composer to put in its
     /// place (#241).

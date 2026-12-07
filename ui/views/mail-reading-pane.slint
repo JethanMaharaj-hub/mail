@@ -28,6 +28,7 @@ import { ScrollFade } from "../components/scroll-fade.slint";
 import { ReadReceipts, ReceiptRequestBar, ReturnedReceiptList } from "../read-receipts.slint";
 import { Translation, TranslationBar } from "../translation.slint";
 import { AiSummary, SummaryCard } from "../ai-summary.slint";
+import { AiReadingBar, AiReadingBarPanel } from "../ai-reading-bar.slint";
 import { BlockSender } from "../block-sender.slint";
 import { MailRules } from "../rules.slint";
 import { Invitation } from "../invitation.slint";
@@ -2520,6 +2521,18 @@ export component MailReadingPane inherits FocusScope {
                             }
                         }
 
+                    }
+
+                    // AI actions stay visible at the bottom of the pane (#241).
+                    if !root.selected_is_draft : AiReadingBarPanel {
+                        compact: root.compact;
+                        surface: root.surface-raised;
+                        bar-border: root.border;
+                        heading: root.heading;
+                        body-text: root.heading;
+                        secondary-text: root.secondary-text;
+                        error-color: #d04a43;
+                        control-bg: root.control-bg;
                     }
                 }
 

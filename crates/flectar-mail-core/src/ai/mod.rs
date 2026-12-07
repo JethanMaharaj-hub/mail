@@ -1299,6 +1299,29 @@ pub const PROOFREAD: &str = "Fix spelling, grammar and punctuation. Keep the mea
      wording and language as they are otherwise. If nothing needs fixing, reply with the text \
      as it is.";
 
+/// What the reading pane's "Draft reply" asks for (#241).
+pub const DRAFT_REPLY: &str = "Write a complete, helpful reply to this conversation.";
+
+/// Built-in writing tools shown beside saved prompts (#241).
+pub const SHORTER: &str = "Make it shorter, keeping what matters.";
+pub const LONGER: &str =
+    "Make it longer, adding useful detail without padding or repetition.";
+pub const MORE_FORMAL: &str = "Make the tone more formal and professional, keeping the meaning.";
+pub const FRIENDLIER: &str = "Make the tone warmer and friendlier, keeping the meaning.";
+
+/// Built-in writing-tool indices match the composer and reading pane: -1 proofread,
+/// -2..=-5 tone and length chips, non-negative user prompts in Settings → AI.
+pub fn builtin_writing_instruction(index: i32) -> Option<&'static str> {
+    match index {
+        -1 => Some(PROOFREAD),
+        -2 => Some(SHORTER),
+        -3 => Some(LONGER),
+        -4 => Some(MORE_FORMAL),
+        -5 => Some(FRIENDLIER),
+        _ => None,
+    }
+}
+
 /// What "Explain" asks for, on text the user selected in a message (#241).
 pub const EXPLAIN: &str = "Explain what this text says, briefly and in plain words.";
 
@@ -1796,6 +1819,17 @@ mod tests {
             "Rewrite this so it sounds…"
         );
         assert_eq!(prompt_name(&"x".repeat(40)), format!("{}…", "x".repeat(32)));
+    }
+
+    #[test]
+    fn builtin_writing_indices_map_to_instructions() {
+        assert_eq!(
+            builtin_writing_instruction(-1),
+            Some(PROOFREAD)
+        );
+        assert_eq!(builtin_writing_instruction(-2), Some(SHORTER));
+        assert_eq!(builtin_writing_instruction(-5), Some(FRIENDLIER));
+        assert!(builtin_writing_instruction(0).is_none());
     }
 
     #[test]
