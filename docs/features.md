@@ -1236,19 +1236,29 @@ OpenAI chat API works, such as Ollama or LM Studio on your computer, or a hosted
 one with your API key. Nothing is preset, and nothing is sent until you use one
 of these features.
 
-**Summarize conversation** in a message's menu shows a summary above the
-conversation, with what to do next and a proposed reply. **Reply with this**
-opens a reply with that text to edit, and **Suggest replies** offers short
-replies to pick from. Select text in a message and choose **Ask AI** in its
-menu to have it explained, or to run one of your own prompts on it. The answer
-shows in the same place.
+At the bottom of the reading pane, an **AI bar** is always there when a
+conversation is open. If no AI server is set up, it links to Settings → AI.
+Otherwise it offers **Draft reply**, **Summarize**, a line to **reply with an
+instruction** (for example, "say yes and propose Thursday"), and chips for
+**Shorter**, **Longer**, **More formal**, **Friendlier**, **Proofread**, plus
+your saved prompts. Results appear in the bar as plain text you can edit, with
+**Insert into reply**, **Open in composer**, **Regenerate**, **Cancel** and
+**Discard**. Nothing is sent until you send from the composer; a slow local
+model streams the draft as it arrives.
+
+**Summarize conversation** in a message's menu still works too: it shows a
+summary above the conversation, with what to do next and a proposed reply.
+**Reply with this** opens a reply with that text to edit, and **Suggest replies**
+offers short replies to pick from. Select text in a message and choose **Ask AI**
+in its menu to have it explained, or to run one of your own prompts on it. The
+answer shows in the same place.
 
 In the composer, the writing tools first in the toolbar proofread the selected
 text, or the whole message above your signature when nothing is selected, or
-run one of your prompts on it. Only the words that change are replaced, so
-formatting, links and pictures stay, and Undo takes the change back in one
-step. You write your prompts in Settings → AI, each a name and what it asks
-for, such as Shorter with "Make it shorter, keeping what matters."
+run your prompts and the same built-in chips on it. Only the words that change
+are replaced, so formatting, links and pictures stay, and Undo takes the change
+back in one step. You write extra prompts in Settings → AI, each a name and
+what it asks for, such as Shorter with "Make it shorter, keeping what matters."
 
 The server gets only what you use a feature on, the conversation you summarize
 or the text you work on. It gets the text a message shows, not text a sender

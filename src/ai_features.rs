@@ -1,7 +1,8 @@
 //! The AI server (#241). Settings → AI is where the user sets it up, for the
 //! app's AI features and translation by a model, and saves their own prompts.
 //! The card above a conversation shows its summary, or the answer to a prompt
-//! on text the user selected, and the composer's writing tools take their
+//! on text the user selected; the reading-pane AI bar stays at the bottom for
+//! one-tap drafts and summaries; and the composer's writing tools take their
 //! prompts from here too. Nothing is preset, and nothing goes to the server
 //! until the user uses a feature.
 
@@ -36,6 +37,8 @@ thread_local! {
     static MODELS: RefCell<(String, Vec<String>)> = const { RefCell::new((String::new(), Vec::new())) };
     /// Each reader's card.
     static CARDS: PerReader<Card> = const { PerReader::new() };
+    /// Each reader's bottom AI bar.
+    static BARS: PerReader<Bar> = const { PerReader::new() };
     /// Counts what the cards asked for, to tell an answer from those asked
     /// for before.
     static GENERATION: Cell<u64> = const { Cell::new(0) };
@@ -183,13 +186,432 @@ fn prompt(index: i32) -> Option<String> {
     })
 }
 
-/// What Proofread, -1, or the user's prompt `index` asks of a draft.
+/// What Proofread (-1), a built-in chip (-2..=-5), or the user's prompt `index`
+/// asks of a draft.
 pub(super) fn instruction(index: i32) -> Option<String> {
-    if index < 0 {
-        Some(flectar_mail_core::ai::PROOFREAD.to_owned())
-    } else {
-        prompt(index)
+    flectar_mail_core::ai::builtin_writing_instruction(index)
+        .map(str::to_owned)
+        .or_else(|| prompt(index))
+}
+
+/// What a chip asks for in the reading pane bar.
+fn bar_instruction(index: i32) -> Option<String> {
+    instruction(index)
+}
+
+/// The bottom AI bar's state for one reader.
+#[derive(Default)]
+struct Bar {
+    shown_key: Option<i64>,
+    shown_thread: Option<i64>,
+    shown_message_id: i32,
+    sender_name: String,
+    generation: u64,
+    request: Option<BarRequest>,
+    abort: Option<tokio::task::AbortHandle>,
+}
+
+impl Clone for Bar {
+    fn clone(&self) -> Self {
+        Self {
+            shown_key: self.shown_key,
+            shown_thread: self.shown_thread,
+            shown_message_id: self.shown_message_id,
+            sender_name: self.sender_name.clone(),
+            generation: self.generation,
+            request: self.request.clone(),
+            abort: None,
+        }
     }
+}
+
+/// What the reading-pane bar last asked the server for.
+#[derive(Clone)]
+enum BarRequest {
+    Draft { instruction: String },
+    Summarize,
+    Rewrite { instruction: String },
+}
+
+fn bar_of(key: ReaderKey) -> Bar {
+    BARS.with(|bars| bars.get(key)).unwrap_or_default()
+}
+
+fn update_bar(key: ReaderKey, change: impl FnOnce(&mut Bar)) {
+    let mut bar = bar_of(key);
+    change(&mut bar);
+    BARS.with(|bars| bars.set(key, bar));
+}
+
+fn sync_bar_ready(reader: &ReaderRef) {
+    let ui = reader.global::<AiReadingBar>();
+    ui.set_ready(ready());
+    ui.set_prompt_names(prompt_names());
+}
+
+// ---- The reading-pane AI bar -----------------------------------------------
+
+fn cancel_bar_work(key: ReaderKey) {
+    update_bar(key, |bar| {
+        if let Some(abort) = bar.abort.take() {
+            abort.abort();
+        }
+    });
+}
+
+fn reset_bar_ui(reader: &ReaderRef) {
+    let ui = reader.global::<AiReadingBar>();
+    ui.set_state("idle".into());
+    ui.set_mode("draft".into());
+    ui.set_result_text("".into());
+    ui.set_failure("".into());
+    ui.set_detail("".into());
+    ui.set_warning("".into());
+    ui.set_unverified(ModelRc::default());
+    ui.set_key_points(ModelRc::default());
+    ui.set_next_action("".into());
+}
+
+fn close_bar(reader: &ReaderRef) {
+    let key = reader.key();
+    cancel_bar_work(key);
+    update_bar(key, |bar| {
+        bar.generation = next_generation();
+        bar.request = None;
+    });
+    reset_bar_ui(reader);
+}
+
+fn bar_failed(reader: &ReaderRef, error: &CoreError) {
+    let ui = reader.global::<AiReadingBar>();
+    let (kind, detail) = match error {
+        CoreError::AiNotConfigured => ("not-set-up", String::new()),
+        other => failure(other),
+    };
+    ui.set_failure(kind.into());
+    ui.set_detail(detail.into());
+    ui.set_state("failed".into());
+}
+
+fn bar_waiting(key: ReaderKey, generation: u64) -> Option<ReaderRef> {
+    (bar_of(key).generation == generation)
+        .then(|| reader_of(key))
+        .flatten()
+}
+
+fn insert_bar_draft(reader: &ReaderRef, text: &str) {
+    let text = text.trim();
+    if text.is_empty() {
+        return;
+    }
+    crate::composer::compose_from_reader(reader.app(), reader, "reply", Some(text.to_owned()));
+    reader.raise_main();
+}
+
+fn run_bar_draft(reader: &ReaderRef, instruction: String) {
+    let key = reader.key();
+    let bar = bar_of(key);
+    let Some(thread_id) = bar.shown_thread else {
+        return;
+    };
+    let message_id = i64::from(bar.shown_message_id);
+    let sender_name = bar.sender_name.clone();
+    let generation = next_generation();
+    cancel_bar_work(key);
+    update_bar(key, |bar| {
+        bar.generation = generation;
+        bar.request = Some(BarRequest::Draft {
+            instruction: instruction.clone(),
+        });
+    });
+    let ui = reader.global::<AiReadingBar>();
+    ui.set_mode("draft".into());
+    ui.set_state("working".into());
+    ui.set_result_text("".into());
+    ui.set_failure("".into());
+    ENV.with_borrow(|env| {
+        let Some(env) = env else { return };
+        let Some(core) = core(&env.state) else { return };
+        let weak = env.app.clone();
+        let draft_live = Arc::new(std::sync::Mutex::new(String::new()));
+        let draft_for_delta = Arc::clone(&draft_live);
+        let weak_delta = weak.clone();
+        let handle = env.runtime.spawn({
+            let instruction = instruction.clone();
+            async move {
+                let reply_to = Some(message_id);
+                let result = core
+                    .ai_draft_stream(
+                        Some(thread_id),
+                        reply_to,
+                        instruction,
+                        sender_name,
+                        None,
+                        false,
+                        move |delta| {
+                            let partial = {
+                                let mut draft = draft_for_delta.lock().expect("ai draft buffer");
+                                draft.push_str(delta);
+                                draft.clone()
+                            };
+                            let _ = weak_delta.upgrade_in_event_loop(move |_| {
+                                let Some(reader) = bar_waiting(key, generation) else {
+                                    return;
+                                };
+                                reader
+                                    .global::<AiReadingBar>()
+                                    .set_result_text(partial.into());
+                            });
+                        },
+                    )
+                    .await;
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    let Some(reader) = bar_waiting(key, generation) else {
+                        return;
+                    };
+                    update_bar(key, |bar| bar.abort = None);
+                    let ui = reader.global::<AiReadingBar>();
+                    match result {
+                        Ok(text) => {
+                            let trimmed = text.trim();
+                            if trimmed.is_empty() {
+                                bar_failed(&reader, &CoreError::Other("empty ai draft".into()));
+                            } else {
+                                ui.set_result_text(trimmed.into());
+                                ui.set_state("result".into());
+                            }
+                        }
+                        Err(error) => bar_failed(&reader, &error),
+                    }
+                });
+            }
+        });
+        update_bar(key, |bar| bar.abort = Some(handle.abort_handle()));
+    });
+}
+
+fn run_bar_summarize(reader: &ReaderRef) {
+    let key = reader.key();
+    let Some(thread_id) = bar_of(key).shown_thread else {
+        return;
+    };
+    let generation = next_generation();
+    cancel_bar_work(key);
+    update_bar(key, |bar| {
+        bar.generation = generation;
+        bar.request = Some(BarRequest::Summarize);
+    });
+    let ui = reader.global::<AiReadingBar>();
+    ui.set_mode("summary".into());
+    ui.set_state("working".into());
+    ui.set_result_text("".into());
+    with_core(
+        move |core| Box::pin(async move { core.ai_summarize(thread_id).await }),
+        move |_, result| {
+            let Some(reader) = bar_waiting(key, generation) else {
+                return;
+            };
+            update_bar(key, |bar| bar.abort = None);
+            let ui = reader.global::<AiReadingBar>();
+            match result {
+                Ok(summary) => {
+                    ui.set_key_points(strings(&summary.key_points));
+                    ui.set_next_action(summary.next_action.clone().unwrap_or_default().into());
+                    ui.set_warning(summary.warning.unwrap_or_default().into());
+                    ui.set_unverified(strings(&summary.unverified));
+                    let mut body = summary
+                        .key_points
+                        .iter()
+                        .map(|point| format!("• {point}"))
+                        .collect::<Vec<_>>()
+                        .join("\n");
+                    if let Some(next) = summary.next_action.filter(|line| !line.trim().is_empty()) {
+                        if !body.is_empty() {
+                            body.push_str("\n\n");
+                        }
+                        body.push_str("Next: ");
+                        body.push_str(&next);
+                    }
+                    ui.set_result_text(body.into());
+                    ui.set_state("result".into());
+                }
+                Err(error) => bar_failed(&reader, &error),
+            }
+        },
+    );
+}
+
+fn run_bar_rewrite(reader: &ReaderRef, instruction: String) {
+    let key = reader.key();
+    let text = reader.global::<AiReadingBar>().get_result_text().to_string();
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let generation = next_generation();
+    cancel_bar_work(key);
+    update_bar(key, |bar| {
+        bar.generation = generation;
+        bar.request = Some(BarRequest::Rewrite {
+            instruction: instruction.clone(),
+        });
+    });
+    let ui = reader.global::<AiReadingBar>();
+    ui.set_mode("draft".into());
+    ui.set_state("working".into());
+    ENV.with_borrow(|env| {
+        let Some(env) = env else { return };
+        let Some(core) = core(&env.state) else { return };
+        let weak = env.app.clone();
+        let live = Arc::new(std::sync::Mutex::new(String::new()));
+        let live_delta = Arc::clone(&live);
+        let weak_delta = weak.clone();
+        let handle = env.runtime.spawn({
+            let instruction = instruction.clone();
+            let trimmed = trimmed.to_owned();
+            async move {
+                let result = core
+                    .ai_rewrite_stream(trimmed, instruction, move |delta| {
+                        let partial = {
+                            let mut text = live_delta.lock().expect("ai rewrite buffer");
+                            text.push_str(delta);
+                            text.clone()
+                        };
+                        let _ = weak_delta.upgrade_in_event_loop(move |_| {
+                            let Some(reader) = bar_waiting(key, generation) else {
+                                return;
+                            };
+                            reader
+                                .global::<AiReadingBar>()
+                                .set_result_text(partial.into());
+                        });
+                    })
+                    .await;
+                let _ = weak.upgrade_in_event_loop(move |_| {
+                    let Some(reader) = bar_waiting(key, generation) else {
+                        return;
+                    };
+                    update_bar(key, |bar| bar.abort = None);
+                    let ui = reader.global::<AiReadingBar>();
+                    match result {
+                        Ok(text) => {
+                            let trimmed = text.trim();
+                            if trimmed.is_empty() {
+                                bar_failed(&reader, &CoreError::Other("empty ai draft".into()));
+                            } else {
+                                ui.set_result_text(trimmed.into());
+                                ui.set_state("result".into());
+                            }
+                        }
+                        Err(error) => bar_failed(&reader, &error),
+                    }
+                });
+            }
+        });
+        update_bar(key, |bar| bar.abort = Some(handle.abort_handle()));
+    });
+}
+
+fn run_bar_instruction(reader: &ReaderRef) {
+    let instruction = reader.global::<AiReadingBar>().get_instruction().trim().to_owned();
+    if instruction.is_empty() {
+        return;
+    }
+    run_bar_draft(reader, instruction);
+}
+
+fn bar_chip(reader: &ReaderRef, index: i32) {
+    let Some(instruction) = bar_instruction(index) else {
+        return;
+    };
+    if reader.global::<AiReadingBar>().get_state() == "result" {
+        run_bar_rewrite(reader, instruction);
+    }
+}
+
+fn bar_retry(reader: &ReaderRef) {
+    match bar_of(reader.key()).request.clone() {
+        Some(BarRequest::Draft { instruction }) => run_bar_draft(reader, instruction),
+        Some(BarRequest::Summarize) => run_bar_summarize(reader),
+        Some(BarRequest::Rewrite { instruction }) => run_bar_rewrite(reader, instruction),
+        None => {}
+    }
+}
+
+fn bar_cancel(reader: &ReaderRef) {
+    close_bar(reader);
+}
+
+fn attach_reading_bar(reader: &ReaderRef) {
+    sync_bar_ready(reader);
+    let bar = reader.global::<AiReadingBar>();
+    let host = reader.host();
+    bar.on_draft_reply(move || {
+        if let Some(reader) = host.upgrade() {
+            run_bar_draft(&reader, flectar_mail_core::ai::DRAFT_REPLY.to_owned());
+        }
+    });
+    let host = reader.host();
+    bar.on_summarize(move || {
+        if let Some(reader) = host.upgrade() {
+            run_bar_summarize(&reader);
+        }
+    });
+    let host = reader.host();
+    bar.on_run_instruction(move || {
+        if let Some(reader) = host.upgrade() {
+            run_bar_instruction(&reader);
+        }
+    });
+    let host = reader.host();
+    bar.on_chip(move |index| {
+        if let Some(reader) = host.upgrade() {
+            bar_chip(&reader, index);
+        }
+    });
+    let host = reader.host();
+    bar.on_cancel(move || {
+        if let Some(reader) = host.upgrade() {
+            bar_cancel(&reader);
+        }
+    });
+    let host = reader.host();
+    bar.on_regenerate(move || {
+        if let Some(reader) = host.upgrade() {
+            bar_retry(&reader);
+        }
+    });
+    let host = reader.host();
+    bar.on_discard(move || {
+        if let Some(reader) = host.upgrade() {
+            bar_cancel(&reader);
+        }
+    });
+    let host = reader.host();
+    bar.on_insert_reply(move || {
+        if let Some(reader) = host.upgrade() {
+            insert_bar_draft(&reader, &reader.global::<AiReadingBar>().get_result_text());
+        }
+    });
+    let host = reader.host();
+    bar.on_open_composer(move || {
+        if let Some(reader) = host.upgrade() {
+            insert_bar_draft(&reader, &reader.global::<AiReadingBar>().get_result_text());
+        }
+    });
+    let host = reader.host();
+    bar.on_retry(move || {
+        if let Some(reader) = host.upgrade() {
+            bar_retry(&reader);
+        }
+    });
+    let host = reader.host();
+    bar.on_open_settings(move || {
+        if let Some(reader) = host.upgrade() {
+            open_settings(reader.app());
+            reader.raise_main();
+        }
+    });
 }
 
 // ---- The card above the conversation ---------------------------------------
@@ -203,6 +625,21 @@ pub(super) fn project(reader: &ReaderRef, message: &MailMessage) {
         card.shown_key = Some(shown);
         stale = card.key.is_some_and(|key| key != shown);
     });
+    let is_draft =
+        message.folder == "Drafts" || message.send_at.is_some() || message.label == "DRAFT";
+    let mut bar_stale = false;
+    update_bar(reader.key(), |bar| {
+        bar.shown_thread = message.thread_id;
+        bar.shown_key = Some(shown);
+        bar.shown_message_id = message.id;
+        bar.sender_name = message.sender.clone();
+        bar_stale = bar.request.is_some() && bar.shown_key != Some(shown);
+    });
+    reader.global::<AiReadingBar>().set_available(!is_draft);
+    sync_bar_ready(reader);
+    if bar_stale {
+        close_bar(reader);
+    }
     if stale {
         close_card(reader);
     }
@@ -215,12 +652,20 @@ pub(super) fn clear(reader: &ReaderRef) {
         card.shown_key = None;
     });
     close_card(reader);
+    update_bar(reader.key(), |bar| {
+        bar.shown_thread = None;
+        bar.shown_key = None;
+    });
+    reader.global::<AiReadingBar>().set_available(false);
+    close_bar(reader);
 }
 
 /// A reader's window closed.
 #[cfg(desktop)]
 pub(super) fn forget(key: ReaderKey) {
     CARDS.with(|cards| cards.remove(key));
+    cancel_bar_work(key);
+    BARS.with(|bars| bars.remove(key));
 }
 
 fn close_card(reader: &ReaderRef) {
@@ -417,6 +862,7 @@ pub(super) fn attach(reader: &ReaderRef) {
             reader.raise_main();
         }
     });
+    attach_reading_bar(reader);
 }
 
 // ---- Settings → AI ---------------------------------------------------------
@@ -448,6 +894,7 @@ fn settings_changed(app: &AppWindow, settings: AiSettings) {
     SETTINGS.set(settings);
     crate::reader_host::for_each_reader(app, |reader| {
         reader.global::<AiSummary>().set_prompts(prompt_names());
+        sync_bar_ready(&reader);
     });
     crate::composer::services_changed();
 }
@@ -699,4 +1146,32 @@ pub(super) fn install(
     });
 
     attach(&ReaderRef::main(app));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use flectar_mail_core::ai;
+
+    #[test]
+    fn writing_instructions_cover_builtin_chips() {
+        assert_eq!(
+            instruction(-1).as_deref(),
+            Some(ai::PROOFREAD)
+        );
+        assert_eq!(instruction(-2).as_deref(), Some(ai::SHORTER));
+        assert_eq!(instruction(-5).as_deref(), Some(ai::FRIENDLIER));
+    }
+
+    #[test]
+    fn user_prompts_still_start_at_zero() {
+        SETTINGS.with_borrow_mut(|settings| {
+            settings.prompts = vec![AiPrompt {
+                name: "Tone".into(),
+                instruction: "Keep it casual.".into(),
+            }];
+        });
+        assert_eq!(instruction(0).as_deref(), Some("Keep it casual."));
+        SETTINGS.with_borrow_mut(|settings| settings.prompts.clear());
+    }
 }

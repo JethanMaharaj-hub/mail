@@ -451,7 +451,13 @@ export component ComposerToolbar inherits Rectangle {
                 }
                 improve-menu := PopupMenu {
                     label: @tr("Writing tools");
-                    entries: [{ id: "proofread", title: @tr("Proofread"), disabled: root.improving }];
+                    entries: [
+                        { id: "proofread", title: @tr("Proofread"), disabled: root.improving },
+                        { id: "shorter", title: @tr("Shorter"), group: 1, disabled: root.improving },
+                        { id: "longer", title: @tr("Longer"), group: 1, disabled: root.improving },
+                        { id: "formal", title: @tr("More formal"), group: 1, disabled: root.improving },
+                        { id: "friendlier", title: @tr("Friendlier"), group: 1, disabled: root.improving },
+                    ];
                     model-titles: root.ai-prompts;
                     model-titles-disabled: root.improving;
                     trailing: [
@@ -463,6 +469,14 @@ export component ComposerToolbar inherits Rectangle {
                             root.improve(index);
                         } else if id == "proofread" {
                             root.improve(-1);
+                        } else if id == "shorter" {
+                            root.improve(-2);
+                        } else if id == "longer" {
+                            root.improve(-3);
+                        } else if id == "formal" {
+                            root.improve(-4);
+                        } else if id == "friendlier" {
+                            root.improve(-5);
                         } else if id == "translate" {
                             root.open-translate();
                         } else if id == "edit-prompts" {
